@@ -9,6 +9,7 @@ This directory holds the long-lived documentation that maintainers and contribut
 
 - [English setup guide](setup.md)
 - [简体中文手动接入与权限排查](setup.zh-CN.md)
+- [Orca ACP integration (borrowed slot)](orca-slot.md): Orca 1.4.324 has no custom ACP agent entry, so one of its hardcoded slots is hijacked through a versioned wrapper; per-slot model-discovery evidence, install steps, UI caveats, and the exit condition
 
 ## Maintainer Documentation
 

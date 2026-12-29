@@ -528,6 +528,10 @@ def main(argv=None):
                     binary, generic_env, lambda server: run_generic_client(server, cwd)
                 ),
             ),
+            (
+                "orca_slot_wrapper",
+                lambda: run_orca_slot_wrapper(binary, generic_env, generic_dir.name),
+            ),
         ]
         run_scenarios(scenarios, timeout=SCRIPT_TIMEOUT_SECONDS)
     finally:
@@ -930,6 +934,118 @@ def run_protocol(server, authorized):
     follow_up, follow_up_updates = collect_turn(server, 13, timeout=8)
     assert_chunks(follow_up_updates, require_thought=True)
     check(follow_up["result"]["stopReason"] == "end_turn", follow_up)
+
+
+def run_orca_slot_wrapper(binary, base_env, scratch_dir):
+    """Orca appends each ACP slot's own launch arguments to the command override.
+
+    The wrapper has to drop those positionals, force the generic adapter, and keep
+    `--version` from reporting a version Orca would read as too old, while still
+    reaching a clean ACP initialize handshake and session/new model list.
+    """
+    wrapper = os.path.join(ROOT, "scripts", "orca-slot-wrapper.sh")
+    check(os.path.isfile(wrapper), f"missing {wrapper}")
+    check(os.access(wrapper, os.X_OK), f"{wrapper} is not executable")
+    wrapper_env = {key: value for key, value in base_env.items() if value is not None}
+    wrapper_env["GEMINI_TASK_ACP_ORCA_BIN"] = binary
+
+    marker = run_cli(wrapper, ["--orca-slot-wrapper-version"], extra_env=wrapper_env)
+    check(marker.returncode == 0, marker)
+    check(marker.stdout.strip() == "orca-slot-wrapper 1", marker.stdout)
+
+    # Orca probes `command --version` and refuses a slot whose version parses as
+    # too old, so the wrapper must not emit a semver triple here.
+    probed = run_cli(wrapper, ["--version"], extra_env=wrapper_env)
+    check(probed.returncode == 0, probed)
+    check(
+        not re.search(r"\d+\.\d+\.\d+", probed.stdout + probed.stderr),
+        probed.stdout + probed.stderr,
+    )
+
+    # Positionals and flags another ACP slot would inject (`opencode2` sends
+    # `acp`, OMP adds --plugin-dir/--session-dir/--model, …). The binary exits 2
+    # on all of them, so reaching initialize proves the wrapper stripped them.
+    injected = [
+        "--mock",
+        "acp",
+        "--plugin-dir",
+        "/tmp/orca-slot-plugin",
+        "--session-dir",
+        "/tmp/orca-slot-session",
+        "--model",
+        "orca-injected-model",
+        "--dangerously-skip-permissions",
+        "stdio",
+    ]
+    env = {
+        **base_env,
+        "GEMINI_TASK_ACP_ORCA_BIN": binary,
+        # The wrapper must win over both an explicit adapter override and an
+        # inherited T3 environment, or Orca chats would get the T3 presenter.
+        "GEMINI_TASK_ACP_CLIENT_ADAPTER": "t3",
+        "T3CODE_THREAD_ID": "thread:orca-slot-wrapper",
+    }
+    cwd = os.path.join(scratch_dir, "orca-slot-project")
+    os.makedirs(cwd, exist_ok=True)
+
+    def scenario(server):
+        initialize(server, 1, 1, {"name": "T3 Code", "title": "T3 Code"})
+        created = server.request("session/new", {"cwd": cwd, "mcpServers": []}, 2)
+        check("error" not in created, created)
+        session_id = created["result"]["sessionId"]
+        check(isinstance(session_id, str) and session_id, created)
+        # Orca's session-kind slots (`opencode2`, `omp`, `antigravity`) read the
+        # model list from these two fields of the session/new result.
+        check("models" in created["result"], created)
+        models = created["result"]["models"]
+        check(isinstance(models.get("currentModelId"), str), created)
+        check(
+            all(
+                isinstance(item.get("modelId"), str) and isinstance(item.get("name"), str)
+                for item in models.get("availableModels") or []
+            ),
+            created,
+        )
+        assert_model_config(created["result"])
+
+        server.send({
+            "id": 3,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": "ping-pong"}],
+            },
+        })
+        finished, updates = collect_turn(server, 3)
+        check("error" not in finished, finished)
+        check(finished["result"]["stopReason"] == "end_turn", finished)
+        assert_chunks(updates, require_thought=True)
+        check("pong" in chunk_text(updates, "agent_message_chunk"), updates)
+        check(
+            not any(
+                is_per_step_thought_id(message["params"]["update"].get("messageId"))
+                for message in updates
+                if message["params"]["update"]["sessionUpdate"] == "agent_thought_chunk"
+            ),
+            updates,
+        )
+
+        titled = server.request(
+            "session/set_title",
+            {"sessionId": session_id, "title": "  Orca Slot Title  "},
+            4,
+        )
+        check("error" not in titled, titled)
+        check(titled["result"]["title"] == "Orca Slot Title", titled)
+        check(not any("rename applied" in line for line in server.stderr), server.stderr)
+        record = load_session(server, session_id)
+        check(record["clientKind"] == "generic", record)
+
+        closed = server.request("session/close", {"sessionId": session_id}, 5)
+        check("error" not in closed, closed)
+        check(closed["result"] == {}, closed)
+
+    run_with_server(wrapper, env, scenario, args=injected)
 
 
 def load_session(server, session_id):
