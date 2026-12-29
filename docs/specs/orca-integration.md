@@ -27,8 +27,8 @@
 
 ```
 Decided Path Today (G0 FALSIFIED on Orca 1.4.324 — Compatibility Path):
-  Settings -> Agents -> OpenCode 2 (`opencode2`, backup `omp`) -> Command = "/usr/local/bin/gemini-task-acp-orca"
-  (installed 0755 from scripts/orca-slot-wrapper.sh; single install guide: docs/orca-slot.md on sc-lb/orca-slot-hijack 60ecd7e)
+  Settings -> Agents -> OpenCode 2 (`opencode2`, backup `omp`) -> Command = "$HOME/.local/bin/gemini-task-acp-orca" (this machine)
+  (docs/orca-slot.md default is /usr/local/bin/gemini-task-acp-orca; on this host /usr/local/bin is root-owned, so 0755 copy lives in ~/.local/bin/gemini-task-acp-orca with GEMINI_TASK_ACP_ORCA_BIN pinned; single install guide: docs/orca-slot.md on sc-lb/orca-slot-hijack 60ecd7e)
   (acp-structured-launch-resolution.ts:236 appends positional `acp` on OpenCode 2; wrapper strips it & neutralizes `--version`)
 
 Target Primary Path (once an Orca build passes G0):
@@ -50,16 +50,22 @@ AcpServer.swift (initialize -> ClientAdapterRegistry.select short-circuits on en
 ```
 
 ### 2.1 Canonical Compatibility-Path Wrapper, Install Order & Environment Contract (`OpenCode 2`, Backup `OMP`)
-Single install doc (lives on independent code branch `sc-lb/orca-slot-hijack` `60ecd7e`; **do not duplicate into `docs/setup.md`**): `docs/orca-slot.md` + `scripts/orca-slot-wrapper.sh`, installed at `/usr/local/bin/gemini-task-acp-orca` (`0755`).
+Single install doc (lives on independent code branch `sc-lb/orca-slot-hijack` `60ecd7e`; **do not duplicate into `docs/setup.md`**): `docs/orca-slot.md` + `scripts/orca-slot-wrapper.sh`.
+- **Wrapper path**: `docs/orca-slot.md` documents `/usr/local/bin/gemini-task-acp-orca` (`0755`); **on this machine, the installed path is `~/.local/bin/gemini-task-acp-orca` (`$HOME/.local/bin/gemini-task-acp-orca`)** because `/usr/local/bin` is root-owned. Use the `~/.local/bin/gemini-task-acp-orca` path in Orca `Settings → Agents` on this host.
 
 **Owner install order (steps 3–5 are manual-only)**:
-1. `make` — build `.build/gemini-task-acp` *(scriptable)*.
-2. Install `scripts/orca-slot-wrapper.sh` with mode `0755` into `/usr/local/bin/gemini-task-acp-orca` *(scriptable; may require elevated write permission on `/usr/local/bin`)*.
-3. Run `.build/gemini-task-acp authorize-keychain --json` once to grant macOS Keychain ACL *(**manual-only** — interactive macOS Keychain modal; re-run after any ad-hoc rebuild)*.
-4. Set `Orca → Settings → Agents → OpenCode 2 → Command` to `/usr/local/bin/gemini-task-acp-orca` (backup: `OMP`) *(**manual-only** — Orca UI setting)*.
+1. `make` — build `/Volumes/Data/Workspaces/gemini-task-acp/.build/gemini-task-acp` *(scriptable)*.
+2. Install `scripts/orca-slot-wrapper.sh` with mode `0755` into `$HOME/.local/bin/gemini-task-acp-orca` on this machine (or `/usr/local/bin/gemini-task-acp-orca` where writable per `docs/orca-slot.md`) and pin `GEMINI_TASK_ACP_ORCA_BIN=/Volumes/Data/Workspaces/gemini-task-acp/.build/gemini-task-acp` inside the installed wrapper copy *(scriptable)*.
+3. Run the **raw binary** — `/Volumes/Data/Workspaces/gemini-task-acp/.build/gemini-task-acp authorize-keychain --json` — once to grant macOS Keychain ACL *(**manual-only** — interactive macOS Keychain modal; MUST use the raw binary, **NOT** the wrapper, because the wrapper strips args and exports `GEMINI_TASK_ACP_KEYCHAIN_INTERACTION=0`; re-run after any ad-hoc rebuild)*.
+4. Set `Orca → Settings → Agents → OpenCode 2 → Command` to `$HOME/.local/bin/gemini-task-acp-orca` on this machine (or `/usr/local/bin/gemini-task-acp-orca` if installed there; backup slot: `OMP`) *(**manual-only** — Orca UI setting)*.
 5. Turn off auto-update for that agent CLI in Orca *(**manual-only** — Orca UI setting; mandatory because Orca maps `OpenCode 2` to `@opencode/cli` and auto-update may mutate the slot row under us)*.
 
-**Wrapper behavior contract (`scripts/orca-slot-wrapper.sh` -> `/usr/local/bin/gemini-task-acp-orca`)**:
+**Recorded host deviations from `docs/orca-slot.md` (this macOS machine)**:
+1. **User-local install directory**: Installed at `$HOME/.local/bin/gemini-task-acp-orca` instead of `/usr/local/bin/gemini-task-acp-orca` because `/usr/local/bin` is root-owned on this machine.
+2. **Pinned `GEMINI_TASK_ACP_ORCA_BIN`**: `GEMINI_TASK_ACP_ORCA_BIN=/Volumes/Data/Workspaces/gemini-task-acp/.build/gemini-task-acp` is pinned inside the installed wrapper copy because `scripts/orca-slot-wrapper.sh` only searches its own directory, `../.build`, `~/.local/bin`, and `PATH` (none of which holds the workspace `.build/` binary).
+3. **Raw binary for Keychain auth**: `authorize-keychain --json` was executed directly with `.build/gemini-task-acp` rather than through the wrapper, because the wrapper exports `GEMINI_TASK_ACP_KEYCHAIN_INTERACTION=0` (and strips arguments).
+
+**Wrapper behavior contract (`scripts/orca-slot-wrapper.sh` -> `~/.local/bin/gemini-task-acp-orca` on this host / `/usr/local/bin/gemini-task-acp-orca` per `docs/orca-slot.md`)**:
 
 ```sh
 #!/bin/sh
@@ -78,9 +84,10 @@ esac
 export GEMINI_TASK_ACP_CLIENT_ADAPTER=generic
 export GEMINI_TASK_ACP_KEYCHAIN_INTERACTION=0
 export GEMINI_TASK_ACP_STATE_DIR="${GEMINI_TASK_ACP_STATE_DIR:-$HOME/.config/gemini-task-acp}"
+export GEMINI_TASK_ACP_ORCA_BIN="${GEMINI_TASK_ACP_ORCA_BIN:-/Volumes/Data/Workspaces/gemini-task-acp/.build/gemini-task-acp}"
 # For automated/ephemeral bots (since delete-on-close=delegated skips .generic sessions):
 # export GEMINI_TASK_ACP_DELETE_ON_CLOSE=all
-exec /Volumes/Data/Workspaces/gemini-task-acp/.build/gemini-task-acp
+exec "$GEMINI_TASK_ACP_ORCA_BIN"
 ```
 
 - **Why G1 is closed deterministically**: `GEMINI_TASK_ACP_CLIENT_ADAPTER=generic` short-circuits `ClientAdapterRegistry.select` before every `clientTitle`/`clientName` check and every `T3CODE_*` env variable (`ClientAdapter.swift:85-97, 142-146`, tested at `ClientAdapterTests.swift:331-338`), locking `adapterOverrideLocked = true` (`AcpServer.swift:1359`).
@@ -184,5 +191,5 @@ orca agent models
 
 1. **Phase 1 (Pre-implementation live checks on `OpenCode 2`)**: Disable `@opencode/cli` auto-update; execute **G1-record**, **G2-live**, and **G3-live** (`slot=opencode2`; fall back to `omp` only if `opencode2` fails unexpectedly) on Orca `1.4.324`.
 2. **Phase 2 (Independent Code Branch `sc-lb/orca-slot-hijack` `60ecd7e` + Offline Tests & Single Install Doc)**: Kept cleanly conflict-free from this ADR branch (`sc-lb/adr-orca-integration` adds only `docs/adr/0001-orca-integration.md` and `docs/specs/orca-integration.md`; code branch `sc-lb/orca-slot-hijack` owns `docs/README.md`, `docs/orca-slot.md`, `scripts/orca-slot-wrapper.sh`, and `scripts/test_acp_mock.py`). Land **G1/G2/G3-offline** + **G4** in `Tests/` / `scripts/test_acp_mock.py`, with `docs/orca-slot.md` as the single install doc (never duplicated into `docs/setup.md`), citing `stablyai/orca#38083`.
-3. **Phase 3 (Primary Path cutover when a G0-passing Orca build lands)**: Re-run **G0–G3** against the native Custom ACP Agent entry, then immediately delete both the `OpenCode 2` `Command` override and `/usr/local/bin/gemini-task-acp-orca` per the exit condition.
-4. **Rollback**: Phases 1–2 touch zero Swift production layers (`Core/`/`Driver/`/`Storage/`/`ACP/`/`Adapters/`); rollback is clearing the `OpenCode 2` `Command` field in `Settings → Agents` and removing `/usr/local/bin/gemini-task-acp-orca`. T3 Code and generic ACP clients see zero runtime change.
+3. **Phase 3 (Primary Path cutover when a G0-passing Orca build lands)**: Re-run **G0–G3** against the native Custom ACP Agent entry, then immediately delete both the `OpenCode 2` `Command` override and the installed wrapper (`~/.local/bin/gemini-task-acp-orca` on this host / `/usr/local/bin/gemini-task-acp-orca`) per the exit condition.
+4. **Rollback**: Phases 1–2 touch zero Swift production layers (`Core/`/`Driver/`/`Storage/`/`ACP/`/`Adapters/`); rollback is clearing the `OpenCode 2` `Command` field in `Settings → Agents` and removing the installed wrapper (`~/.local/bin/gemini-task-acp-orca` on this host / `/usr/local/bin/gemini-task-acp-orca`). T3 Code and generic ACP clients see zero runtime change.
